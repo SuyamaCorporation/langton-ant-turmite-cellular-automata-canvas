@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ラングトンの蟻 チュームアイト セルオートマトン Canvas</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background: #0a0a0a; margin: 0; overflow: hidden; }
+  canvas { display: block; image-rendering: pixelated; }
+  .controls { position: fixed; top: 10px; right: 10px; background: rgba(10,10,10,0.9); border: 1px solid #2d2d2d; border-radius: 12px; padding: 14px; min-width: 190px; }
+  label { font-size: 0.72rem; color: #a3a3a3; display: block; margin-top: 8px; }
+  input[type=range] { width: 100%; accent-color: #a78bfa; }
+  select { width: 100%; background: #1c1c1c; border: 1px solid #2d2d2d; color: #d4d4d4; font-size: 0.7rem; padding: 4px 6px; border-radius: 6px; margin-top: 2px; }
+  .btn-sm { background: #1c1c1c; border: 1px solid #2d2d2d; color: #a3a3a3; font-size: 0.7rem; padding: 5px 10px; border-radius: 6px; cursor: pointer; margin-top: 6px; width: 100%; }
+  .btn-sm:hover { background: #2d2d2d; }
+  #stepInfo { position: fixed; bottom: 10px; left: 10px; color: #3d3d3d; font-size: 0.75rem; }
+</style>
+</head>
+<body>
+<canvas id="canvas" aria-label="ラングトンの蟻セルオートマトン" role="img"></canvas>
+<div class="controls" role="complementary" aria-label="設定パネル">
+  <p style="color:#a78bfa;font-size:0.82rem;font-weight:bold;margin:0 0 4px 0">🐜 ラングトンの蟻</p>
+  <label for="ruleSelect">ルール</label>
+  <select id="ruleSelect" onchange="setRule(this.value)" aria-label="ルール選択">
+    <option value="RL">RL (古典・高速道路)</option>
+    <option value="RLR">RLR (三色)</option>
+    <option value="LLRR">LLRR (フィル)</option>
+    <option value="LRRL">LRRL (複雑)</option>
+    <option value="RRLL">RRLL (対称)</option>
+  </select>
+  <label for="speedSlider">速度: <span id="speedVal">500</span> steps/frame</label>
+  <input type="range" id="speedSlider" min="1" max="2000" step="10" value="500" oninput="stepsPerFrame=parseInt(this.value);document.getElementById('speedVal').textContent=this.value">
+  <label for="cellSlider">セルサイズ: <span id="cellVal">3</span>px</label>
+  <input type="range" id="cellSlider" min="1" max="8" step="1" value="3" oninput="cellSize=parseInt(this.value);document.getElementById('cellVal').textContent=this.value;init()">
+  <label>蟻の数: <span id="antVal">1</span></label>
+  <input type="range" id="antSlider" min="1" max="5" step="1" value="1" oninput="antCount=parseInt(this.value);document.getElementById('antVal').textContent=this.value;init()">
+  <button class="btn-sm" onclick="init()" aria-label="リセット">🔄 リセット</button>
+  <button class="btn-sm" onclick="togglePause()" id="pauseBtn" aria-label="一時停止">⏸ 一時停止</button>
+  <div style="margin-top:8px;font-size:0.65rem;color:#525252;">ステップ: <span id="stepCount" style="color:#a78bfa">0</span></div>
+</div>
+<div id="stepInfo">ラングトンの蟻 — 約10,000ステップで「高速道路」が出現</div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W, H, COLS, ROWS;
+let cellSize = 3;
+let stepsPerFrame = 500;
+let antCount = 1;
+let paused = false;
+let stepCount = 0;
+
+// Rule: array of 'L' or 'R' per color state
+let rule = ['R','L']; // RL = classic Langton's ant
+
+// Colors for states (black, white, colors...)
+const STATE_COLORS = ['#0a0a0a', '#f5f5f5', '#7c3aed', '#dc2626', '#d97706', '#059669'];
+
+let grid = null;
+let ants = [];
+// Direction: 0=up, 1=right, 2=down, 3=left
+const DX = [0,1,0,-1], DY = [-1,0,1,0];
+
+function setRule(r) {
+  rule = r.split('');
+  init();
+}
+
+function resize() {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+  COLS = Math.floor(W / cellSize);
+  ROWS = Math.floor(H / cellSize);
+}
+
+function init() {
+  resize();
+  grid = new Uint8Array(COLS * ROWS);
+  stepCount = 0;
+  ants = [];
+  for (let i = 0; i < antCount; i++) {
+    const cx = Math.floor(COLS/2) + (i % 3 - 1) * 5;
+    const cy = Math.floor(ROWS/2) + (Math.floor(i/3) - 1) * 5;
+    ants.push({ x: cx, y: cy, dir: i % 4 });
+  }
+  // Initial draw
+  ctx.fillStyle = STATE_COLORS[0];
+  ctx.fillRect(0, 0, W, H);
+}
+
+function gIdx(x, y) { return y * COLS + x; }
+
+function step() {
+  for (const ant of ants) {
+    const { x, y } = ant;
+    if (x < 0 || x >= COLS || y < 0 || y >= ROWS) {
+      ant.x = Math.floor(COLS/2); ant.y = Math.floor(ROWS/2);
+      continue;
+    }
+    const state = grid[gIdx(x, y)];
+    const turn = rule[state % rule.length];
+    if (turn === 'R') ant.dir = (ant.dir + 1) % 4;
+    else ant.dir = (ant.dir + 3) % 4;
+    // Advance state
+    const newState = (state + 1) % rule.length;
+    grid[gIdx(x, y)] = newState;
+    // Draw cell
+    ctx.fillStyle = STATE_COLORS[newState % STATE_COLORS.length];
+    ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
+    // Move
+    ant.x += DX[ant.dir];
+    ant.y += DY[ant.dir];
+    // Wrap
+    ant.x = ((ant.x % COLS) + COLS) % COLS;
+    ant.y = ((ant.y % ROWS) + ROWS) % ROWS;
+  }
+}
+
+function drawAnts() {
+  // Briefly highlight ant positions
+  for (const ant of ants) {
+    ctx.fillStyle = '#f0abfc';
+    ctx.fillRect(ant.x * cellSize, ant.y * cellSize, cellSize, cellSize);
+  }
+}
+
+function togglePause() {
+  paused = !paused;
+  document.getElementById('pauseBtn').textContent = paused ? '▶ 再開' : '⏸ 一時停止';
+}
+
+function loop() {
+  if (!paused) {
+    for (let s = 0; s < stepsPerFrame; s++) {
+      step();
+      stepCount++;
+    }
+    drawAnts();
+    document.getElementById('stepCount').textContent = stepCount.toLocaleString();
+  }
+  requestAnimationFrame(loop);
+}
+
+window.addEventListener('resize', () => { init(); });
+init();
+loop();
+</script>
+</body>
+</html>
